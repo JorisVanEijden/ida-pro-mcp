@@ -983,10 +983,11 @@ class IdalibSupervisor:
             + (f" ({'; '.join(errors)})" if errors else "")
         )
 
-    def _reopen_gui_session_headless(self, session: WorkerSession) -> WorkerSession:
+    def _reopen_gui_session_headless(self, session: WorkerSession, *, replaces_dead: bool = False) -> WorkerSession:
         logger.info(
-            "GUI IDA backend for session %s is unavailable; reopening headless",
+            "IDA backend for session %s (%s) is unavailable; reopening headless",
             session.session_id,
+            session.backend,
         )
         resolved = self._resolve_gui_fallback_path(session)
         with self._lock:
@@ -1017,7 +1018,7 @@ class IdalibSupervisor:
             input_path=str(worker_session.get("input_path") or resolved),
             filename=str(worker_session.get("filename") or Path(resolved).name),
             is_analyzing=bool(worker_session.get("is_analyzing", False)),
-            metadata={**session.metadata, **dict(worker_session.get("metadata") or {}), "fallback_from_gui": True},
+            metadata={**session.metadata, **dict(worker_session.get("metadata") or {}), "fallback_from_gui": session.backend == "gui"},
             host=worker.host,
             port=worker.port,
             process=worker.process,
@@ -1028,7 +1029,8 @@ class IdalibSupervisor:
         )
         with self._lock:
             current = self.sessions.get(session.session_id)
-            if current is session:
+            # A dead worker's own session is pruned by the allocation above; that is not a close.
+            if current is session or (replaces_dead and current is None):
                 self._register_session_locked(replacement, resolved)
                 return replacement
             if current is not None and self._session_is_usable(current):
@@ -1089,6 +1091,12 @@ class IdalibSupervisor:
             )
         if session.backend == "gui":
             return self._reopen_gui_session_headless(session)
+        if session.owned:
+            # A dead or reaped worker is replaced, not reported: the next call would otherwise fail and every
+            # caller would have to know to idb_open again. Stop it first so the .i64 is released.
+            self._terminate_worker(session)
+            logger.warning("Worker for session %s is gone; reopening its database", session.session_id)
+            return self._reopen_gui_session_headless(session, replaces_dead=True)
         session_id = session.session_id
         with self._lock:
             current = self.sessions.get(session_id)

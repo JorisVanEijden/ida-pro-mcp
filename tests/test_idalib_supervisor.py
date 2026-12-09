@@ -743,14 +743,12 @@ def test_resolve_session_removes_unreachable_worker(tmp_path):
 
     sup._session_is_reachable = fake_reachable
 
-    try:
-        sup.resolve_session("sample")
-    except RuntimeError as e:
-        assert "not reachable" in str(e)
-    else:
-        raise AssertionError("expected RuntimeError")
+    reopened = sup.resolve_session("sample")
 
-    assert "sample" not in sup.sessions
+    # Replaced, not reported: same id, a fresh worker, the old one stopped.
+    assert reopened is not session
+    assert reopened.session_id == "sample"
+    assert sup.sessions["sample"] is reopened
     assert session.process.returncode == 0
 
 
@@ -919,14 +917,14 @@ def test_resolve_session_reaps_worker_wedged_past_grace(monkeypatch):
     monkeypatch.setattr(supmod, "WORKER_WEDGED_GRACE_SEC", 60.0)
     worker.unresponsive_since = supmod.time.monotonic() - 120.0
 
+    # Reaped, then reopened; this fixture's database does not exist, so the reopen itself fails loudly.
     try:
         sup.resolve_session("worker")
-    except RuntimeError as e:
-        assert "not reachable" in str(e)
+    except FileNotFoundError as e:
+        assert "sample.bin" in str(e)
     else:
-        raise AssertionError("expected RuntimeError")
+        raise AssertionError("expected the reopen to fail on the missing database")
 
-    assert "worker" not in sup.sessions
     assert process.returncode == 0
 
 
